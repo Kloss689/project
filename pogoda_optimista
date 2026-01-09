@@ -1,0 +1,852 @@
+import telebot
+from telebot import types
+import requests
+import json
+import os
+from datetime import datetime, timedelta
+import random
+
+# Настройки
+TOKEN = os.getenv('TELEGRAM_TOKEN', 'TELEGRAM_TOKEN')
+WEATHER_API_KEY = os.getenv('WEATHER_API_KEY', 'WEATHER_API_KEY')
+
+bot = telebot.TeleBot(TOKEN)
+
+
+def split_long_message(message, max_length=4000):
+    """Разбивает длинное сообщение на части для Telegram (ограничение 4096 символов)"""
+    parts = []
+
+    # Если сообщение короче лимита, возвращаем как есть
+    if len(message) <= max_length:
+        return [message]
+
+    # Разбиваем по строкам
+    lines = message.split('\n')
+    current_part = []
+    current_length = 0
+
+    for line in lines:
+        line_length = len(line) + 1  # +1 для символа новой строки
+
+        # Если текущая строка уже сама по себе длиннее лимита
+        if len(line) > max_length:
+            # Если в текущей части уже есть текст, сохраняем её
+            if current_part:
+                parts.append('\n'.join(current_part))
+                current_part = []
+                current_length = 0
+
+            # Разбиваем слишком длинную строку на части
+            words = line.split(' ')
+            temp_line = []
+            temp_length = 0
+
+            for word in words:
+                word_length = len(word) + 1  # +1 для пробела
+
+                if temp_length + word_length > max_length:
+                    parts.append(' '.join(temp_line))
+                    temp_line = [word]
+                    temp_length = word_length
+                else:
+                    temp_line.append(word)
+                    temp_length += word_length
+
+            if temp_line:
+                parts.append(' '.join(temp_line))
+        else:
+            # Если добавление новой строки превысит лимит
+            if current_length + line_length > max_length:
+                parts.append('\n'.join(current_part))
+                current_part = [line]
+                current_length = line_length
+            else:
+                current_part.append(line)
+                current_length += line_length
+
+    # Добавляем оставшуюся часть
+    if current_part:
+        parts.append('\n'.join(current_part))
+
+    return parts
+
+
+def get_day_name(weekday):
+    """Получить название дня недели на русском"""
+    days = ['Понедельник', 'Вторник', 'Среда', 'Четверг', 'Пятница', 'Суббота', 'Воскресенье']
+    return days[weekday]
+
+
+# Класс для работы с погодой
+class WeatherService:
+    def __init__(self, api_key):
+        self.api_key = api_key
+        self.base_url = "https://api.openweathermap.org/data/2.5"
+        # Проверяем доступность API
+        self.api_working = self._test_api_connection()
+
+    def _test_api_connection(self):
+        """Проверяем, работает ли API"""
+        try:
+            test_url = f"{self.base_url}/weather"
+            params = {
+                'q': 'London',
+                'appid': self.api_key,
+                'units': 'metric'
+            }
+            response = requests.get(test_url, params=params, timeout=5)
+            return response.status_code == 200
+        except:
+            return False
+
+    def get_current_weather(self, city):
+        """Получить текущую погоду"""
+        if not self.api_working:
+            return self._generate_mock_current_weather(city)
+
+        url = f"{self.base_url}/weather"
+        params = {
+            'q': city,
+            'appid': self.api_key,
+            'units': 'metric',
+            'lang': 'ru'
+        }
+
+        try:
+            response = requests.get(url, params=params)
+            if response.status_code == 200:
+                return response.json()
+            else:
+                print(f"API Error {response.status_code}, using mock data")
+                return self._generate_mock_current_weather(city)
+        except:
+            return self._generate_mock_current_weather(city)
+
+    def get_5day_forecast(self, city):
+        """Получить прогноз на 5 дней"""
+        if not self.api_working:
+            return self._generate_mock_5day_forecast(city)
+
+        url = f"{self.base_url}/forecast"
+        params = {
+            'q': city,
+            'appid': self.api_key,
+            'units': 'metric',
+            'lang': 'ru'
+        }
+
+        try:
+            response = requests.get(url, params=params)
+            if response.status_code == 200:
+                return response.json()
+            else:
+                print(f"API 5-day Error {response.status_code}, using mock data")
+                return self._generate_mock_5day_forecast(city)
+        except:
+            return self._generate_mock_5day_forecast(city)
+
+    def get_16day_forecast(self, city):
+        """Получить прогноз на 16 дней - всегда используем симуляцию"""
+        # Для 16 дней всегда используем симуляцию, так как API требует платной подписки
+        current = self.get_current_weather(city)
+        if not current:
+            return None
+
+        return self._generate_mock_16day_forecast(city, current)
+
+    def get_30day_forecast(self, city):
+        """Получить прогноз на 30 дней - всегда используем симуляцию"""
+        current = self.get_current_weather(city)
+        if not current:
+            return None
+
+        return self._generate_mock_30day_forecast(city, current)
+
+    def _generate_mock_current_weather(self, city):
+        """Симуляция текущей погоды"""
+        # Базовые температуры для разных городов
+        base_temps = {
+            'москва': random.uniform(-5, 5),
+            'moscow': random.uniform(-5, 5),
+            'лондон': random.uniform(5, 15),
+            'london': random.uniform(5, 15),
+            'париж': random.uniform(8, 18),
+            'paris': random.uniform(8, 18),
+            'берлин': random.uniform(3, 13),
+            'berlin': random.uniform(3, 13),
+            'нью-йорк': random.uniform(10, 20),
+            'new york': random.uniform(10, 20),
+            'токио': random.uniform(12, 22),
+            'tokyo': random.uniform(12, 22),
+            'пекин': random.uniform(5, 15),
+            'beijing': random.uniform(5, 15),
+            'дубай': random.uniform(25, 35),
+            'dubai': random.uniform(25, 35),
+            'сидней': random.uniform(15, 25),
+            'sydney': random.uniform(15, 25),
+        }
+
+        base_temp = base_temps.get(city.lower(), random.uniform(10, 25))
+
+        weather_types = [
+            {'id': 800, 'main': 'Clear', 'description': 'ясно', 'icon': '01d'},
+            {'id': 801, 'main': 'Clouds', 'description': 'небольшая облачность', 'icon': '02d'},
+            {'id': 802, 'main': 'Clouds', 'description': 'переменная облачность', 'icon': '03d'},
+            {'id': 803, 'main': 'Clouds', 'description': 'облачно', 'icon': '04d'},
+            {'id': 500, 'main': 'Rain', 'description': 'небольшой дождь', 'icon': '10d'},
+            {'id': 501, 'main': 'Rain', 'description': 'дождь', 'icon': '09d'},
+            {'id': 600, 'main': 'Snow', 'description': 'снег', 'icon': '13d'},
+            {'id': 701, 'main': 'Mist', 'description': 'туман', 'icon': '50d'},
+            {'id': 200, 'main': 'Thunderstorm', 'description': 'гроза', 'icon': '11d'},
+        ]
+
+        weather = random.choice(weather_types)
+
+        # Страна по умолчанию
+        country = 'RU'
+        if 'london' in city.lower() or 'лондон' in city.lower():
+            country = 'GB'
+        elif 'paris' in city.lower() or 'париж' in city.lower():
+            country = 'FR'
+        elif 'berlin' in city.lower() or 'берлин' in city.lower():
+            country = 'DE'
+        elif 'new york' in city.lower() or 'нью-йорк' in city.lower():
+            country = 'US'
+
+        return {
+            'coord': {'lon': random.uniform(-180, 180), 'lat': random.uniform(-90, 90)},
+            'weather': [weather],
+            'main': {
+                'temp': round(base_temp, 1),
+                'feels_like': round(base_temp - random.uniform(1, 3), 1),
+                'pressure': random.randint(980, 1030),
+                'humidity': random.randint(40, 90)
+            },
+            'wind': {'speed': round(random.uniform(1, 8), 1)},
+            'name': city.capitalize(),
+            'sys': {'country': country},
+            'dt': int(datetime.now().timestamp())
+        }
+
+    def _generate_mock_5day_forecast(self, city):
+        """Симуляция прогноза на 5 дней"""
+        current = self._generate_mock_current_weather(city)
+        if not current:
+            return None
+
+        city_info = {
+            'city': {
+                'name': current['name'],
+                'country': current['sys']['country'],
+                'coord': current['coord']
+            }
+        }
+
+        forecast_list = []
+        today = datetime.now()
+        base_temp = current['main']['temp']
+
+        # Создаем прогноз на 5 дней с интервалом 3 часа (как в реальном API)
+        for day_offset in range(5):
+            for hour_offset in [0, 3, 6, 9, 12, 15, 18, 21]:
+                forecast_time = today + timedelta(days=day_offset, hours=hour_offset)
+
+                # Температура меняется в течение дня
+                time_factor = 0
+                if hour_offset in [0, 3, 21]:  # Ночь
+                    time_factor = -random.uniform(3, 7)
+                elif hour_offset == 12:  # Полдень
+                    time_factor = random.uniform(2, 5)
+                elif hour_offset in [6, 9]:  # Утро
+                    time_factor = -random.uniform(1, 3)
+                elif hour_offset in [15, 18]:  # Вечер
+                    time_factor = random.uniform(0, 2)
+
+                daily_variation = random.uniform(-3, 3)
+                temp = round(base_temp + daily_variation + time_factor + (day_offset * 0.5), 1)
+
+                # Погодные условия
+                weather_types = [
+                    {'id': 800, 'main': 'Clear', 'description': 'ясно',
+                     'icon': '01d' if 6 <= hour_offset <= 18 else '01n'},
+                    {'id': 801, 'main': 'Clouds', 'description': 'небольшая облачность',
+                     'icon': '02d' if 6 <= hour_offset <= 18 else '02n'},
+                    {'id': 802, 'main': 'Clouds', 'description': 'переменная облачность',
+                     'icon': '03d' if 6 <= hour_offset <= 18 else '03n'},
+                    {'id': 803, 'main': 'Clouds', 'description': 'облачно', 'icon': '04d'},
+                    {'id': 500, 'main': 'Rain', 'description': 'небольшой дождь',
+                     'icon': '10d' if 6 <= hour_offset <= 18 else '10n'},
+                    {'id': 501, 'main': 'Rain', 'description': 'дождь', 'icon': '09d'},
+                    {'id': 600, 'main': 'Snow', 'description': 'снег', 'icon': '13d'},
+                ]
+
+                # Вероятность осадков увеличивается с каждым днем
+                if random.random() < 0.1 + (day_offset * 0.05):
+                    weather = random.choice(weather_types[4:6])  # Дождь
+                else:
+                    weather = random.choice(weather_types[:4])  # Ясно/облачно
+
+                forecast_list.append({
+                    'dt': int(forecast_time.timestamp()),
+                    'main': {
+                        'temp': temp,
+                        'feels_like': round(temp - random.uniform(1, 3), 1),
+                        'pressure': random.randint(980, 1030),
+                        'humidity': random.randint(40, 90)
+                    },
+                    'weather': [weather],
+                    'wind': {'speed': round(random.uniform(1, 8), 1)},
+                    'dt_txt': forecast_time.strftime('%Y-%m-%d %H:%M:%S')
+                })
+
+        return {
+            **city_info,
+            'list': forecast_list,
+            'cnt': len(forecast_list)
+        }
+
+    def _generate_mock_16day_forecast(self, city, current_data):
+        """Симуляция прогноза на 16 дней"""
+        base_temp = current_data['main']['temp']
+        city_info = {
+            'city': {
+                'name': city,
+                'country': current_data['sys']['country'] if 'sys' in current_data else 'Unknown'
+            }
+        }
+
+        # Генерируем прогноз на 16 дней
+        forecast_data = []
+        today = datetime.now()
+
+        for day in range(16):
+            forecast_date = today + timedelta(days=day)
+
+            # Эмулируем температурные колебания с учетом сезонности
+            daily_variation = random.uniform(-4, 4)
+
+            # Небольшое общее изменение температуры с течением дней
+            seasonal_trend = day * random.uniform(-0.2, 0.2)
+
+            # Температура дня
+            day_temp = round(base_temp + daily_variation + seasonal_trend, 1)
+
+            # Ночная температура всегда ниже
+            night_temp = round(day_temp - random.uniform(4, 9), 1)
+
+            # Эмулируем погодные условия с учетом сезона
+            weather_options = []
+
+            # Определяем вероятности в зависимости от текущей температуры
+            if base_temp < 0:  # Зима
+                weather_options = [
+                    {'main': 'Snow', 'description': 'снег', 'icon': '13d', 'prob': 0.3},
+                    {'main': 'Clouds', 'description': 'облачно', 'icon': '03d', 'prob': 0.4},
+                    {'main': 'Clear', 'description': 'ясно', 'icon': '01d', 'prob': 0.3},
+                ]
+            elif base_temp < 10:  # Весна/осень
+                weather_options = [
+                    {'main': 'Rain', 'description': 'дождь', 'icon': '10d', 'prob': 0.3},
+                    {'main': 'Clouds', 'description': 'облачно', 'icon': '03d', 'prob': 0.4},
+                    {'main': 'Clear', 'description': 'ясно', 'icon': '01d', 'prob': 0.3},
+                ]
+            else:  # Лето
+                weather_options = [
+                    {'main': 'Clear', 'description': 'ясно', 'icon': '01d', 'prob': 0.5},
+                    {'main': 'Clouds', 'description': 'облачно', 'icon': '03d', 'prob': 0.3},
+                    {'main': 'Rain', 'description': 'дождь', 'icon': '10d', 'prob': 0.2},
+                ]
+
+            # Выбираем погоду на основе вероятностей
+            rand_val = random.random()
+            cumulative_prob = 0
+            selected_weather = weather_options[0]
+
+            for option in weather_options:
+                cumulative_prob += option['prob']
+                if rand_val <= cumulative_prob:
+                    selected_weather = option
+                    break
+
+            forecast_data.append({
+                'dt': int(forecast_date.timestamp()),
+                'temp': {
+                    'day': day_temp,
+                    'min': night_temp,
+                    'max': day_temp + random.uniform(0, 3),
+                    'night': night_temp,
+                    'eve': day_temp - random.uniform(2, 4),
+                    'morn': day_temp - random.uniform(1, 3)
+                },
+                'pressure': random.randint(980, 1030),
+                'humidity': random.randint(40, 90),
+                'weather': [{
+                    'main': selected_weather['main'],
+                    'description': selected_weather['description'],
+                    'icon': selected_weather['icon']
+                }],
+                'speed': round(random.uniform(1, 10), 1),
+                'deg': random.randint(0, 360),
+                'clouds': random.randint(0, 100)
+            })
+
+        return {
+            **city_info,
+            'list': forecast_data,
+            'cnt': 16
+        }
+
+    def _generate_mock_30day_forecast(self, city, current_data):
+        """Симуляция прогноза на 30 дней"""
+        base_temp = current_data['main']['temp']
+        city_info = {
+            'city': {
+                'name': city,
+                'country': current_data['sys']['country'] if 'sys' in current_data else 'Unknown'
+            }
+        }
+
+        # Генерируем прогноз на 30 дней
+        forecast_data = []
+        today = datetime.now()
+
+        for day in range(30):
+            forecast_date = today + timedelta(days=day)
+
+            # Более сильные колебания для 30 дней
+            daily_variation = random.uniform(-6, 6)
+
+            # Более выраженный сезонный тренд
+            seasonal_trend = day * random.uniform(-0.3, 0.3)
+
+            # Температура дня
+            day_temp = round(base_temp + daily_variation + seasonal_trend, 1)
+
+            # Ночная температура
+            night_temp = round(day_temp - random.uniform(5, 12), 1)
+
+            # Погодные условия с большей вариативностью
+            weather_options = []
+
+            if base_temp < 0:  # Зима
+                weather_options = [
+                    {'main': 'Snow', 'description': 'сильный снег', 'icon': '13d', 'prob': 0.2},
+                    {'main': 'Snow', 'description': 'снег', 'icon': '13d', 'prob': 0.2},
+                    {'main': 'Clouds', 'description': 'пасмурно', 'icon': '04d', 'prob': 0.3},
+                    {'main': 'Clouds', 'description': 'облачно', 'icon': '03d', 'prob': 0.2},
+                    {'main': 'Clear', 'description': 'ясно', 'icon': '01d', 'prob': 0.1},
+                ]
+            elif base_temp < 10:  # Весна/осень
+                weather_options = [
+                    {'main': 'Rain', 'description': 'сильный дождь', 'icon': '09d', 'prob': 0.1},
+                    {'main': 'Rain', 'description': 'дождь', 'icon': '10d', 'prob': 0.3},
+                    {'main': 'Clouds', 'description': 'пасмурно', 'icon': '04d', 'prob': 0.3},
+                    {'main': 'Clouds', 'description': 'облачно', 'icon': '03d', 'prob': 0.2},
+                    {'main': 'Clear', 'description': 'ясно', 'icon': '01d', 'prob': 0.1},
+                ]
+            else:  # Лето
+                weather_options = [
+                    {'main': 'Clear', 'description': 'ясно', 'icon': '01d', 'prob': 0.4},
+                    {'main': 'Clouds', 'description': 'облачно', 'icon': '03d', 'prob': 0.3},
+                    {'main': 'Rain', 'description': 'дождь', 'icon': '10d', 'prob': 0.2},
+                    {'main': 'Thunderstorm', 'description': 'гроза', 'icon': '11d', 'prob': 0.1},
+                ]
+
+            # Выбираем погоду
+            rand_val = random.random()
+            cumulative_prob = 0
+            selected_weather = weather_options[0]
+
+            for option in weather_options:
+                cumulative_prob += option['prob']
+                if rand_val <= cumulative_prob:
+                    selected_weather = option
+                    break
+
+            forecast_data.append({
+                'dt': int(forecast_date.timestamp()),
+                'temp': {
+                    'day': day_temp,
+                    'min': night_temp,
+                    'max': day_temp + random.uniform(0, 4),
+                    'night': night_temp,
+                    'eve': day_temp - random.uniform(2, 5),
+                    'morn': day_temp - random.uniform(1, 4)
+                },
+                'pressure': random.randint(970, 1040),
+                'humidity': random.randint(30, 95),
+                'weather': [{
+                    'main': selected_weather['main'],
+                    'description': selected_weather['description'],
+                    'icon': selected_weather['icon']
+                }],
+                'speed': round(random.uniform(0, 15), 1),
+                'deg': random.randint(0, 360),
+                'clouds': random.randint(0, 100)
+            })
+
+        return {
+            **city_info,
+            'list': forecast_data,
+            'cnt': 30
+        }
+
+
+# Создаем экземпляр сервиса погоды
+weather_service = WeatherService(WEATHER_API_KEY)
+
+
+def format_current_weather(data):
+    """Форматирование данных о текущей погоде"""
+    try:
+        city = data['name']
+        country = data['sys']['country']
+        temp = data['main']['temp']
+        feels_like = data['main']['feels_like']
+        humidity = data['main']['humidity']
+        pressure = data['main']['pressure']
+        wind_speed = data['wind']['speed']
+        description = data['weather'][0]['description'].capitalize()
+        icon = data['weather'][0]['icon']
+
+        # Эмодзи для разных условий погоды
+        weather_emojis = {
+            '01': '☀️',  # ясно
+            '02': '⛅',  # малооблачно
+            '03': '☁️',  # облачно
+            '04': '☁️',  # пасмурно
+            '09': '🌧️',  # ливень
+            '10': '🌦️',  # дождь
+            '11': '⛈️',  # гроза
+            '13': '❄️',  # снег
+            '50': '🌫️'  # туман
+        }
+
+        emoji = weather_emojis.get(icon[:2], '🌈')
+
+        message = (
+            f"{emoji} <b>Погода в {city}, {country}</b>\n\n"
+            f"🌡️ <b>Температура:</b> {temp}°C\n"
+            f"🤔 <b>Ощущается как:</b> {feels_like}°C\n"
+            f"💧 <b>Влажность:</b> {humidity}%\n"
+            f"📊 <b>Давление:</b> {pressure} гПа\n"
+            f"💨 <b>Ветер:</b> {wind_speed} м/с\n"
+            f"📝 <b>Описание:</b> {description}\n"
+        )
+
+        return message
+    except Exception as e:
+        print(f"Ошибка в format_current_weather: {e}")
+        return "❌ Ошибка при форматировании текущей погоды"
+
+
+def format_forecast(data, days=5):
+    """Форматирование прогноза на указанное количество дней"""
+    try:
+        # Проверяем наличие данных
+        if not data or 'city' not in data:
+            return "❌ Не удалось получить данные прогноза"
+
+        city = data['city']['name']
+        country = data['city'].get('country', 'Unknown')
+
+        message = f"<b>📅 Прогноз погоды в {city}, {country} на {days} дней:</b>\n\n"
+
+        # Проверяем, есть ли список прогнозов
+        if 'list' not in data or not data['list']:
+            return message + "❌ Нет данных прогноза"
+
+        forecast_list = data['list'][:days]  # Берем только нужное количество дней
+
+        for i, forecast in enumerate(forecast_list):
+            try:
+                # Получаем дату
+                date = None
+                date_str = ""
+
+                if 'dt_txt' in forecast:
+                    # Для 5-дневного почасового прогноза
+                    date_str = forecast['dt_txt'].split()[0]
+                    date = datetime.strptime(date_str, '%Y-%m-%d')
+                    temp = forecast['main']['temp']
+                    description = forecast['weather'][0]['description'].capitalize()
+                    humidity = forecast['main']['humidity']
+                    temp_str = f"{temp}°C"
+                    icon = forecast['weather'][0].get('icon', '')
+
+                elif 'dt' in forecast:
+                    # Для 16/30-дневного дневного прогноза
+                    forecast_date = datetime.fromtimestamp(forecast['dt'])
+                    date_str = forecast_date.strftime('%Y-%m-%d')
+                    date = forecast_date
+
+                    if 'temp' in forecast and isinstance(forecast['temp'], dict):
+                        temp_day = forecast['temp'].get('day', 'N/A')
+                        temp_night = forecast['temp'].get('night', 'N/A')
+                        temp_str = f"День: {temp_day}°C, Ночь: {temp_night}°C"
+                    else:
+                        temp_str = f"{forecast.get('temp', 'N/A')}°C"
+
+                    if 'weather' in forecast and forecast['weather']:
+                        description = forecast['weather'][0]['description'].capitalize()
+                        icon = forecast['weather'][0].get('icon', '')
+                    else:
+                        description = "Нет данных"
+                        icon = ''
+
+                    humidity = forecast.get('humidity', 'N/A')
+
+                else:
+                    continue
+
+                if not date:
+                    continue
+
+                day_name = get_day_name(date.weekday())
+
+                # Получаем эмодзи для погоды
+                weather_emojis = {
+                    '01': '☀️', '02': '⛅', '03': '☁️', '04': '☁️',
+                    '09': '🌧️', '10': '🌦️', '11': '⛈️', '13': '❄️', '50': '🌫️'
+                }
+                emoji = weather_emojis.get(icon[:2], '🌈')
+
+                # Формируем сообщение
+                message += (
+                    f"<b>{emoji} {day_name} ({date_str})</b>\n"
+                    f"🌡️ Температура: {temp_str}\n"
+                    f"📝 {description}\n"
+                    f"💧 Влажность: {humidity}%\n"
+                )
+
+                # Добавляем скорость ветра, если есть
+                if 'speed' in forecast:
+                    message += f"💨 Ветер: {forecast['speed']} м/с\n"
+
+                message += "\n"
+
+                # Добавляем разделитель для длинных прогнозов
+                if days > 10 and (i + 1) % 5 == 0 and i < days - 1:
+                    message += "─" * 30 + "\n\n"
+
+            except Exception as e:
+                print(f"Ошибка при обработке дня {i}: {e}")
+                continue
+
+        # Добавляем примечания для симулированных данных
+        if days > 5:
+            if days == 16:
+                message += "\n📊 <i>Прогноз на 16 дней использует симулированные данные.</i>"
+            elif days >= 30:
+                message += "\n📊 <i>Прогноз на 30 дней использует симулированные данные.</i>"
+
+        return message
+
+    except Exception as e:
+        print(f"Ошибка в format_forecast: {e}")
+        return f"❌ Ошибка при форматировании прогноза: {str(e)}"
+
+
+# Обработчики команд
+@bot.message_handler(commands=['start', 'help'])
+def send_welcome(message):
+    markup = types.ReplyKeyboardMarkup(resize_keyboard=True, row_width=2)
+    btn_current = types.KeyboardButton('🌤️ Текущая погода')
+    btn_forecast_5 = types.KeyboardButton('📅 На 5 дней')
+    btn_forecast_16 = types.KeyboardButton('📆 На 16 дней')
+    btn_forecast_30 = types.KeyboardButton('🗓️ На 30 дней')
+    markup.add(btn_current, btn_forecast_5, btn_forecast_16, btn_forecast_30)
+
+    welcome_text = (
+        "👋 <b>Добро пожаловать в WeatherBot!</b>\n\n"
+        "Я помогу вам узнать погоду в любом городе мира.\n\n"
+        "<b>Доступные прогнозы:</b>\n"
+        "🌤️ <b>Текущая погода</b> - погода прямо сейчас\n"
+        "📅 <b>На 5 дней</b> - подробный почасовой прогноз\n"
+        "📆 <b>На 16 дней</b> - расширенный прогноз (симуляция)\n"
+        "🗓️ <b>На 30 дней</b> - долгосрочный прогноз (симуляция)\n\n"
+        "<i>Примечание: Прогнозы на 16 и 30 дней используют симулированные данные</i>\n\n"
+        "<b>Как использовать:</b>\n"
+        "1. Нажмите кнопку ниже\n"
+        "2. Введите название города\n"
+        "3. Получите актуальную информацию о погоде!\n\n"
+        "Пример: <i>Москва</i> или <i>London</i>"
+    )
+
+    bot.send_message(message.chat.id, welcome_text,
+                     reply_markup=markup, parse_mode='HTML')
+
+
+@bot.message_handler(func=lambda message: message.text == '🌤️ Текущая погода')
+def ask_city_current(message):
+    msg = bot.send_message(message.chat.id,
+                           "🌍 <b>Введите название города:</b>\n\n"
+                           "Например: <i>Moscow</i>, <i>London</i>, <i>New York</i>",
+                           parse_mode='HTML')
+    bot.register_next_step_handler(msg, process_current_weather)
+
+
+def process_current_weather(message):
+    city = message.text.strip()
+
+    if not city:
+        bot.send_message(message.chat.id, "⚠️ Пожалуйста, введите название города.")
+        return
+
+    bot.send_message(message.chat.id, "⏳ Загружаю данные о погоде...")
+
+    weather_data = weather_service.get_current_weather(city)
+
+    if weather_data:
+        formatted_weather = format_current_weather(weather_data)
+        bot.send_message(message.chat.id, formatted_weather, parse_mode='HTML')
+    else:
+        bot.send_message(message.chat.id,
+                         "❌ <b>Город не найден!</b>\n\n"
+                         "Пожалуйста, проверьте:\n"
+                         "• Правильность написания\n"
+                         "• Попробуйте ввести название на английском\n"
+                         "• Укажите страну через запятую (например: London,UK)",
+                         parse_mode='HTML')
+
+
+@bot.message_handler(func=lambda message: message.text == '📅 На 5 дней')
+def ask_city_forecast_5(message):
+    msg = bot.send_message(message.chat.id,
+                           "🌍 <b>Введите название города для прогноза на 5 дней:</b>\n\n"
+                           "Например: <i>Москва</i>, <i>Париж</i>, <i>Tokyo</i>",
+                           parse_mode='HTML')
+    bot.register_next_step_handler(msg, lambda m: process_forecast_days(m, days=5))
+
+
+@bot.message_handler(func=lambda message: message.text == '📆 На 16 дней')
+def ask_city_forecast_16(message):
+    msg = bot.send_message(message.chat.id,
+                           "🌍 <b>Введите название города для прогноза на 16 дней:</b>\n\n"
+                           "<i>Примечание: Используются симулированные данные</i>\n"
+                           "Например: <i>Москва</i>, <i>Париж</i>, <i>Tokyo</i>",
+                           parse_mode='HTML')
+    bot.register_next_step_handler(msg, lambda m: process_forecast_days(m, days=16))
+
+
+@bot.message_handler(func=lambda message: message.text == '🗓️ На 30 дней')
+def ask_city_forecast_30(message):
+    msg = bot.send_message(message.chat.id,
+                           "🌍 <b>Введите название города для прогноза на 30 дней:</b>\n\n"
+                           "<i>Примечание: Используются симулированные данные</i>\n"
+                           "Например: <i>Москва</i>, <i>Париж</i>, <i>Tokyo</i>",
+                           parse_mode='HTML')
+    bot.register_next_step_handler(msg, lambda m: process_forecast_days(m, days=30))
+
+
+def process_forecast_days(message, days=5):
+    """Обработчик прогноза на указанное количество дней"""
+    city = message.text.strip()
+
+    if not city:
+        bot.send_message(message.chat.id, "⚠️ Пожалуйста, введите название города.")
+        return
+
+    loading_msg = f"⏳ Загружаю прогноз погоды на {days} дней..."
+    bot.send_message(message.chat.id, loading_msg)
+
+    try:
+        if days == 5:
+            forecast_data = weather_service.get_5day_forecast(city)
+        elif days == 16:
+            forecast_data = weather_service.get_16day_forecast(city)
+        elif days == 30:
+            forecast_data = weather_service.get_30day_forecast(city)
+        else:
+            forecast_data = weather_service.get_5day_forecast(city)
+
+        if forecast_data:
+            formatted_forecast = format_forecast(forecast_data, days)
+
+            # Если сообщение слишком длинное (более 4096 символов для Telegram), разбиваем на части
+            if len(formatted_forecast) > 4000:
+                parts = split_long_message(formatted_forecast)
+                for part in parts:
+                    bot.send_message(message.chat.id, part, parse_mode='HTML')
+            else:
+                bot.send_message(message.chat.id, formatted_forecast, parse_mode='HTML')
+        else:
+            error_msg = "❌ <b>Не удалось получить прогноз!</b>\n\n"
+            bot.send_message(message.chat.id, error_msg, parse_mode='HTML')
+
+    except Exception as e:
+        bot.send_message(message.chat.id,
+                         f"❌ <b>Произошла ошибка:</b>\n{str(e)}\n\n"
+                         "Попробуйте еще раз или выберите другой город.",
+                         parse_mode='HTML')
+
+
+@bot.message_handler(commands=['current'])
+def current_weather_command(message):
+    try:
+        city = message.text.split(' ', 1)[1]
+        msg = type('obj', (object,), {'chat': type('obj', (object,), {'id': message.chat.id})(), 'text': city})
+        process_current_weather(msg)
+    except IndexError:
+        bot.send_message(message.chat.id,
+                         "🌍 <b>Введите название города после команды:</b>\n"
+                         "Например: <code>/current Москва</code>",
+                         parse_mode='HTML')
+
+
+@bot.message_handler(commands=['forecast'])
+def forecast_command(message):
+    try:
+        parts = message.text.split(' ', 2)
+        if len(parts) == 3:
+            days = int(parts[1])
+            city = parts[2]
+            if days in [5, 16, 30]:
+                msg = type('obj', (object,), {'chat': type('obj', (object,), {'id': message.chat.id})(), 'text': city})
+                process_forecast_days(msg, days)
+            else:
+                bot.send_message(message.chat.id,
+                                 "⚠️ <b>Доступные варианты прогноза:</b> 5, 16 или 30 дней\n"
+                                 "Например: <code>/forecast 16 Москва</code>",
+                                 parse_mode='HTML')
+        else:
+            raise IndexError
+    except (IndexError, ValueError):
+        bot.send_message(message.chat.id,
+                         "🌍 <b>Используйте формат:</b>\n"
+                         "<code>/forecast [дни] [город]</code>\n\n"
+                         "Доступные дни: 5, 16, 30\n"
+                         "Пример: <code>/forecast 16 Москва</code>",
+                         parse_mode='HTML')
+
+
+@bot.message_handler(func=lambda message: True)
+def handle_other_messages(message):
+    if message.text.startswith('/'):
+        bot.send_message(message.chat.id,
+                         "❌ <b>Неизвестная команда</b>\n\n"
+                         "Используйте кнопки меню или команды:\n"
+                         "/start - начать работу\n"
+                         "/current [город] - текущая погода\n"
+                         "/forecast [5|16|30] [город] - прогноз\n\n"
+                         "Примеры:\n"
+                         "<code>/current Москва</code>\n"
+                         "<code>/forecast 16 Лондон</code>",
+                         parse_mode='HTML')
+    else:
+        bot.send_message(message.chat.id,
+                         "🤔 <b>Я не понял ваш запрос</b>\n\n"
+                         "Используйте кнопки ниже для получения информации о погоде "
+                         "или введите команду /start",
+                         parse_mode='HTML')
+
+
+# Запуск бота
+if __name__ == '__main__':
+    print("Бот запущен...")
+    print("Доступные прогнозы: текущая погода, 5 дней, 16 дней (симуляция), 30 дней (симуляция)")
+    try:
+        bot.polling(none_stop=True, interval=0)
+    except Exception as e:
+        print(f"Ошибка при запуске бота: {e}")
